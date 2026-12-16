@@ -48,11 +48,16 @@ final class CPUMonitor {
                             UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])])
         }
         defer { prev = current }
-        guard prev.count == current.count else { return CPUSample(cores: Array(repeating: 0, count: current.count)) }
+        return Self.compute(previous: prev, current: current, eCores: eCores, pCores: pCores)
+    }
 
+    /// Pure: per-core tick deltas (wrapping, the counters are 32 bit) to load fractions.
+    /// Each core is [user, system, idle, nice].
+    static func compute(previous: [[UInt32]], current: [[UInt32]], eCores: Int, pCores: Int) -> CPUSample {
+        guard previous.count == current.count else { return CPUSample(cores: Array(repeating: 0, count: current.count)) }
         var out = CPUSample()
         var sums = [Double](repeating: 0, count: 4)
-        for (p, c) in zip(prev, current) {
+        for (p, c) in zip(previous, current) {
             let d = (0..<4).map { Double(c[$0] &- p[$0]) }
             let total = d.reduce(0, +)
             out.cores.append(total > 0 ? (total - d[2]) / total : 0)
@@ -98,18 +103,23 @@ enum MemoryMonitor {
         sysctlbyname("hw.memsize", &total, &len, nil, 0)
         guard kr == KERN_SUCCESS else { return MemoryStats(total: total) }
 
-        let page = UInt64(vm_kernel_page_size)
-        // Matches Activity Monitor: App memory + Wired + Compressed.
-        let app = UInt64(stats.internal_page_count &- stats.purgeable_count) * page
-        let wired = UInt64(stats.wire_count) * page
-        let compressed = UInt64(stats.compressor_page_count) * page
-
         var swap = xsw_usage()
         var swapLen = MemoryLayout<xsw_usage>.size
         sysctlbyname("vm.swapusage", &swap, &swapLen, nil, 0)
 
+        return compose(internalPages: UInt64(stats.internal_page_count), purgeablePages: UInt64(stats.purgeable_count),
+                       wiredPages: UInt64(stats.wire_count), compressorPages: UInt64(stats.compressor_page_count),
+                       pageSize: UInt64(vm_kernel_page_size), total: total, swapUsed: swap.xsu_used)
+    }
+
+    /// Pure. Matches Activity Monitor: App memory (internal minus purgeable) + Wired + Compressed.
+    static func compose(internalPages: UInt64, purgeablePages: UInt64, wiredPages: UInt64, compressorPages: UInt64,
+                        pageSize: UInt64, total: UInt64, swapUsed: UInt64) -> MemoryStats {
+        let app = (internalPages &- min(internalPages, purgeablePages)) * pageSize
+        let wired = wiredPages * pageSize
+        let compressed = compressorPages * pageSize
         return MemoryStats(used: app + wired + compressed, total: total, wired: wired,
-                           compressed: compressed, swapUsed: swap.xsu_used)
+                           compressed: compressed, swapUsed: swapUsed)
     }
 }
 
@@ -189,21 +199,62 @@ struct SensorStats {
     var all: [(key: String, value: Double)] = []
 }
 
+enum SensorDepth {
+    /// CPU temperature only. What the menu bar title needs while the popover is closed.
+    case light
+    /// Every sensor the UI summarises (CPU, GPU, SSD, battery, Wi-Fi) plus fans.
+    case summary
+    /// Everything that decoded at startup, for the "All sensors" list.
+    case everything
+}
+
 final class SensorMonitor: @unchecked Sendable {
-    private var keys: [String] = []
+    private var allKeys: [String] = []
+    private var summaryKeys: [String] = []
+    private var cpuKeys: [String] = []
     private var fanCount = 0
     let available: Bool
-    private static let cpuCoreKeys: Set<String> = ["Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j"]
-    private static let gpuCoreKeys: Set<String> = ["Tg0f", "Tg0j"]
+    static let cpuCoreKeys: Set<String> = ["Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j"]
+    static let gpuCoreKeys: Set<String> = ["Tg0f", "Tg0j"]
+
+    private enum Kind { case cpu, gpu, cpuLoose, gpuLoose, ssd, battery, wifi }
+
+    private static func kind(of k: String) -> Kind? {
+        if cpuCoreKeys.contains(k) { return .cpu }
+        if gpuCoreKeys.contains(k) { return .gpu }
+        // Apple Silicon: Tp* perf cores, Te* efficiency cores. Intel: TC* package/cores.
+        // Curated core-die sensors match what Stats reports; the broad prefix match is only a
+        // fallback for chips we have not mapped.
+        if k.hasPrefix("Tp") || k.hasPrefix("TC0") || k.hasPrefix("TCXC") { return .cpuLoose }
+        if k.hasPrefix("Tg") || k.hasPrefix("TG0") { return .gpuLoose }
+        if k.hasPrefix("TH0") { return .ssd }
+        if k.hasPrefix("TB") && k.hasSuffix("T") { return .battery }
+        if k == "TW0P" { return .wifi }
+        return nil
+    }
 
     init() {
         available = smc_open() == 0
         guard available else { return }
         var buf = [CChar](repeating: 0, count: 4096)
         if smc_temp_keys_joined(&buf, Int32(buf.count)) > 0 {
-            keys = String(cString: buf).split(separator: ",").map(String.init)
+            allKeys = String(cString: buf).split(separator: ",").map(String.init)
         }
         fanCount = Int(smc_fan_count())
+
+        // Work out once which keys the UI can actually show, so a normal tick reads about 15
+        // sensors instead of all ~120. Loose fallbacks are only kept when no curated key exists.
+        let kinds = allKeys.compactMap { k in Self.kind(of: k).map { (k, $0) } }
+        let hasCuratedCPU = kinds.contains { $0.1 == .cpu }
+        let hasCuratedGPU = kinds.contains { $0.1 == .gpu }
+        summaryKeys = kinds.filter { _, kind in
+            switch kind {
+            case .cpuLoose: return !hasCuratedCPU
+            case .gpuLoose: return !hasCuratedGPU
+            default: return true
+            }
+        }.map(\.0)
+        cpuKeys = kinds.filter { $0.1 == .cpu || ($0.1 == .cpuLoose && !hasCuratedCPU) }.map(\.0)
     }
 
     private func read(_ key: String) -> Double? {
@@ -211,40 +262,57 @@ final class SensorMonitor: @unchecked Sendable {
         return smc_read_double(key, &v) == 0 ? v : nil
     }
 
-    func sample() -> SensorStats {
+    func sample(_ depth: SensorDepth = .summary) -> SensorStats {
         guard available else { return SensorStats() }
+        let keys: [String]
+        switch depth {
+        case .light: keys = cpuKeys
+        case .summary: keys = summaryKeys
+        case .everything: keys = allKeys
+        }
+        let readings: [(key: String, value: Double)] = keys.compactMap { k in
+            guard let v = read(k), v > 0, v < 130 else { return nil }
+            return (k, v)
+        }
+        var s = Self.summarize(readings)
+        if depth != .everything { s.all = [] }
+        if depth != .light {
+            for i in 0..<fanCount {
+                if let rpm = read("F\(i)Ac") {
+                    s.fans.append(Fan(id: i, rpm: rpm, min: read("F\(i)Mn") ?? 0, max: read("F\(i)Mx") ?? 0))
+                }
+            }
+        }
+        return s
+    }
+
+    /// Pure: turns raw key readings into the CPU/GPU/SSD/battery/Wi-Fi summary.
+    /// Curated core sensors win; the loose prefix groups are used only when a curated group is empty.
+    static func summarize(_ readings: [(key: String, value: Double)]) -> SensorStats {
         var s = SensorStats()
         var cpu: [Double] = [], gpu: [Double] = [], ssd: [Double] = [], batt: [Double] = []
         var cpuLoose: [Double] = [], gpuLoose: [Double] = []
-        for k in keys {
-            guard let v = read(k), v > 0, v < 130 else { continue }
+        for (k, v) in readings {
             s.all.append((k, v))
-            // Apple Silicon: Tp* perf cores, Te* efficiency cores. Intel: TC* package/cores.
-            // Curated core-die sensors (M1/M2 family) match what Stats reports; the
-            // broad prefix match is only a fallback for chips we haven't mapped.
-            if Self.cpuCoreKeys.contains(k) { cpu.append(v) }
-            else if Self.gpuCoreKeys.contains(k) { gpu.append(v) }
-            else if k.hasPrefix("Tp") || k.hasPrefix("TC0") || k.hasPrefix("TCXC") { cpuLoose.append(v) }
-            else if k.hasPrefix("Tg") || k.hasPrefix("TG0") { gpuLoose.append(v) }
-            else if k.hasPrefix("TH0") { ssd.append(v) }
-            else if k.hasPrefix("TB") && k.hasSuffix("T") { batt.append(v) }
-            else if k == "TW0P" { s.wifi = v }
+            switch kind(of: k) {
+            case .cpu: cpu.append(v)
+            case .gpu: gpu.append(v)
+            case .cpuLoose: cpuLoose.append(v)
+            case .gpuLoose: gpuLoose.append(v)
+            case .ssd: ssd.append(v)
+            case .battery: batt.append(v)
+            case .wifi: s.wifi = v
+            case nil: break
+            }
         }
         func avg(_ a: [Double]) -> Double? { a.isEmpty ? nil : a.reduce(0, +) / Double(a.count) }
         if cpu.isEmpty { cpu = cpuLoose }
         if gpu.isEmpty { gpu = gpuLoose }
         s.cpu = avg(cpu); s.cpuMax = cpu.max()
         s.gpu = avg(gpu); s.ssd = ssd.max(); s.battery = avg(batt)
-
-        for i in 0..<fanCount {
-            if let rpm = read("F\(i)Ac") {
-                s.fans.append(Fan(id: i, rpm: rpm, min: read("F\(i)Mn") ?? 0, max: read("F\(i)Mx") ?? 0))
-            }
-        }
         return s
     }
 }
-
 
 // MARK: - Processes
 
@@ -264,7 +332,7 @@ final class ProcessMonitor: @unchecked Sendable {
     }()
 
     /// "Brave Browser Helper (Renderer)" -> "Brave Browser", so helpers roll up into their app.
-    private static func groupName(_ raw: String) -> String {
+    static func groupName(_ raw: String) -> String {
         if let r = raw.range(of: " Helper") { return String(raw[..<r.lowerBound]) }
         return raw
     }

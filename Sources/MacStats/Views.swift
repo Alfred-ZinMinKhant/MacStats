@@ -175,6 +175,19 @@ struct ProcessRow: View {
     }
 }
 
+/// Hands the popover's NSWindow to the store so it can tell whether anyone is looking at the data.
+struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { onWindow(v.window) }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(v.window) }
+    }
+}
+
 // MARK: - Main view
 
 /// Set by `--snapshot`: ImageRenderer cannot draw AppKit-backed controls (ScrollView, Picker).
@@ -222,7 +235,9 @@ struct StatsView: View {
         }
         .padding(14)
         .frame(width: 340)
+        .background(WindowReader { store.popoverWindow = $0 })
         .onAppear { store.refreshPorts(); pendingKill = nil; launchAtLogin = LoginItem.isEnabled }
+        .onChange(of: showRaw) { _, on in store.wantRawSensors = on }
     }
 
     private var tabContent: some View {

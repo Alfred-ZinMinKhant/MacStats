@@ -1,5 +1,5 @@
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Posts a notification when memory pressure turns Critical or the Mac starts thermal
 /// throttling. Fires once per episode: it re-arms only after the state recovers.
@@ -7,13 +7,47 @@ import UserNotifications
 final class AlertManager {
     private var pressureAlerted = false
     private var thermalAlerted = false
-    private let enabled: Bool
+    private let deliver: (String, String, String) -> Void
 
-    init() {
+    /// `deliver` is injectable so the once-per-episode logic can be tested without notifications.
+    init(deliver: ((String, String, String) -> Void)? = nil) {
+        if let deliver {
+            self.deliver = deliver
+            return
+        }
         // UNUserNotificationCenter needs a real app bundle; skip for the bare debug binary.
-        enabled = Bundle.main.bundleIdentifier != nil && !CommandLine.arguments.contains("--dump")
+        let enabled = Bundle.main.bundleIdentifier != nil
+            && !CommandLine.arguments.contains("--dump") && !CommandLine.arguments.contains("--screenshots")
+            && !CommandLine.arguments.contains("--snapshot")
         if enabled {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+        self.deliver = { id, title, body in
+            guard enabled else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        }
+    }
+
+    /// `MacStats --test-alert`: report the notification permission and post one test notification.
+    static func sendTest() {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+            center.getNotificationSettings { settings in
+                print("authorization status:", settings.authorizationStatus.rawValue, "(0 notDetermined, 1 denied, 2 authorized, 3 provisional)")
+                print("alert setting:", settings.alertSetting.rawValue, "(0 notSupported, 1 disabled, 2 enabled)", "granted:", granted, "error:", error.map { "\($0)" } ?? "none")
+                let content = UNMutableNotificationContent()
+                content.title = "MacStats test alert"
+                content.body = "If you can read this, alerts for memory pressure and throttling will reach you."
+                content.sound = .default
+                center.add(UNNotificationRequest(identifier: "test", content: content, trigger: nil)) { err in
+                    print("post:", err.map { "\($0)" } ?? "ok")
+                    exit(0)
+                }
+            }
         }
     }
 
@@ -33,12 +67,6 @@ final class AlertManager {
     }
 
     private func post(id: String, title: String, body: String) {
-        guard enabled else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+        deliver(id, title, body)
     }
 }

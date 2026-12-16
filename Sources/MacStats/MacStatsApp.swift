@@ -3,6 +3,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu bar only: no Dock icon even when run as a bare binary.
+        if CommandLine.arguments.contains("--test-alert") { AlertManager.sendTest(); return }
         if CommandLine.arguments.contains("--login-off") { LoginItem.debugOff(); exit(0) }
         if CommandLine.arguments.contains("--login-debug") { LoginItem.debug(); exit(0) }
         NSApp.setActivationPolicy(.accessory)
@@ -17,6 +18,7 @@ extension StatsStore {
     /// `MacStats --screenshots DIR` shows the real popover content in a window (real controls) and
     /// saves each tab as a PNG. Unlike --snapshot this needs no screen-recording permission.
     func screenshotsAndExit(to dir: String) {
+        forceFull = true
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 340, height: 600),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -34,7 +36,7 @@ extension StatsStore {
             window.setContentSize(size)
             window.orderFrontRegardless()
             // Give SwiftUI a moment to lay out and draw before reading the pixels.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
                 host.layoutSubtreeIfNeeded()
                 if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                     host.cacheDisplay(in: host.bounds, to: rep)
@@ -53,11 +55,12 @@ extension StatsStore {
                 shoot()
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { shoot() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { shoot() }
     }
 
     /// `MacStats --snapshot DIR` renders every tab to PNG (for checking the layout headlessly).
     func snapshotAndExit(to dir: String) {
+        forceFull = true
         snapshotMode = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             for tab in Tab.allCases {
@@ -77,16 +80,24 @@ extension StatsStore {
 
     /// `MacStats --dump` prints one sample to stdout and exits (for verification).
     func dumpAndExit() {
+        forceFull = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
             self.dump(); exit(0)
         }
     }
 }
 
+struct TitleLabel: View {
+    @ObservedObject var model: TitleModel
+    var body: some View { Text(model.text).monospacedDigit() }
+}
+
 @main
 struct MacStatsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var store = StatsStore()
+    // @State, not @StateObject: the App must not re-evaluate on every store update.
+    // Views that show live data observe the store themselves.
+    @State private var store = StatsStore()
 
     init() {
         if CommandLine.arguments.contains("--dump") { _store.wrappedValue.dumpAndExit() }
@@ -102,7 +113,7 @@ struct MacStatsApp: App {
         MenuBarExtra {
             StatsView(store: store)
         } label: {
-            Text(store.menuBarTitle).monospacedDigit()
+            TitleLabel(model: store.title)
         }
         .menuBarExtraStyle(.window)
     }

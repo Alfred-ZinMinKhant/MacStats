@@ -25,7 +25,9 @@ enum LoginItem {
 
     /// Turn it on once, the first time the bundled app runs. After that the user's toggle wins.
     static func enableOnFirstLaunch() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        let path = Bundle.main.bundlePath
+        guard Bundle.main.bundleIdentifier != nil,
+              path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return }
         let key = "didConfigureLoginItem"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)
@@ -50,7 +52,10 @@ extension LoginItem {
     /// (build/ -> /Applications), re-register so login launches the copy that exists.
     /// Defaults to wanted, since the first launch turned it on; an explicit "off" in the footer wins.
     static func followBundleIfMoved() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        // Only an installed copy may change the registration; a copy run from build/ must not touch it.
+        let path = Bundle.main.bundlePath
+        guard Bundle.main.bundleIdentifier != nil,
+              path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return }
         let wanted = UserDefaults.standard.object(forKey: "loginItemWanted") as? Bool ?? true
         guard wanted else { return }
         if isEnabled, UserDefaults.standard.string(forKey: "loginItemPath") == Bundle.main.bundlePath { return }

@@ -38,10 +38,15 @@ enum PortMonitor {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
 
+        return parse(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Pure: parses `lsof -F pcn` field output. Lines are tagged p(id), c(ommand), n(ame).
+    static func parse(_ output: String) -> [ListeningPort] {
         var result = Set<ListeningPort>()
         var pid: Int32 = 0
         var cmd = ""
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        for line in output.split(separator: "\n") {
             guard let tag = line.first else { continue }
             let rest = line.dropFirst()
             switch tag {

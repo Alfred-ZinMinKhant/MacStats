@@ -7,5 +7,6 @@ let package = Package(
     targets: [
         .target(name: "CSMC", linkerSettings: [.linkedFramework("IOKit")]),
         .executableTarget(name: "MacStats", dependencies: ["CSMC"]),
+        .testTarget(name: "MacStatsTests", dependencies: ["MacStats"]),
     ]
 )

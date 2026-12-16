@@ -1,8 +1,18 @@
 import Foundation
 import SwiftUI
+import os
+
+/// The menu bar title lives in its own tiny observable so the status item is redrawn only when
+/// the text actually changes, not every time the store publishes something unrelated.
+@MainActor
+final class TitleModel: ObservableObject {
+    @Published private(set) var text = "CPU --"
+    func set(_ new: String) { if new != text { text = new } }
+}
 
 @MainActor
 final class StatsStore: ObservableObject {
+    let title = TitleModel()
     @Published var cpuSample = CPUSample()
     @Published var load: (Double, Double, Double) = (0, 0, 0)
     @Published var uptime: TimeInterval = 0
@@ -19,49 +29,101 @@ final class StatsStore: ObservableObject {
     @Published var cpuHistory: [Double] = Array(repeating: 0, count: 60)
 
     let sensorsAvailable: Bool
+    /// Set by the popover view (see WindowReader). Nil until the popover has been opened once.
+    weak var popoverWindow: NSWindow?
+    /// The "All sensors" list is expanded, so read every key instead of just the summary ones.
+    var wantRawSensors = false
+
     private let cpuMon = CPUMonitor()
     private let netMon = NetworkMonitor()
     private let sensorMon = SensorMonitor()
     private let procMon = ProcessMonitor()
     private let alerts = AlertManager()
     private let portQueue = DispatchQueue(label: "ports", qos: .utility)
-    private var portTimer: Timer?
-    private var timer: Timer?
     private let sensorQueue = DispatchQueue(label: "sensors", qos: .utility)
+    private var timer: Timer?
+    private var sampleInFlight = false
+    private var wasVisible = false
+    private var lastDisk = Date.distantPast
+    private var lastPorts = Date.distantPast
+
+    /// Disk usage changes slowly and the capacity query is expensive; refresh it at most this often.
+    private let diskInterval: TimeInterval = 60
+    private let portInterval: TimeInterval = 10
 
     init() {
         sensorsAvailable = sensorMon.available
         _ = cpuMon.sample(); _ = netMon.sample(); _ = procMon.sample()   // prime delta counters
         tick()
-        refreshPorts()
-        portTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshPorts() }
-        }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        timer?.tolerance = 0.5   // lets the system coalesce our wakeups with others
+        // Show fresh data the moment the popover opens instead of waiting for the next tick.
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            Task { @MainActor in
+                guard let self, let w = note.object as? NSWindow, w === self.popoverWindow else { return }
+                self.tick()
+            }
+        }
     }
 
+    /// Debug flags (--dump, --screenshots) have no popover but want every metric sampled.
+    var forceFull = false
+    var popoverVisible: Bool { forceFull || (popoverWindow?.isVisible ?? false) }
+
+    /// While the popover is closed only the menu bar title (CPU, RAM, CPU temperature) and the
+    /// alert conditions are kept fresh. Everything else is sampled when someone can see it.
+    private static let log = Logger(subsystem: "dev.zinminkhant.macstats.menubar", category: "popover")
+
     private func tick() {
+        let visible = popoverVisible
+        if visible != wasVisible { Self.log.info("popover visible: \(visible, privacy: .public)") }
+        defer { wasVisible = visible }
+
         cpuSample = cpuMon.sample()
         cpuHistory.append(cpuSample.total); cpuHistory.removeFirst()
-        load = SystemInfo.loadAverage()
-        uptime = SystemInfo.uptime()
         pressure = SystemInfo.memoryPressure()
         thermal = SystemInfo.thermal()
         alerts.update(pressure: pressure, thermal: thermal)
         memory = MemoryMonitor.sample()
-        disk = DiskMonitor.sample()
-        (down, up) = netMon.sample()
-        // SMC reads are many small IOKit calls; keep them off the main thread.
+
+        updateTitle()
+
+        if visible {
+            let now = Date()
+            load = SystemInfo.loadAverage()
+            uptime = SystemInfo.uptime()
+            (down, up) = netMon.sample()
+            if now.timeIntervalSince(lastDisk) >= diskInterval {
+                disk = DiskMonitor.sample(); lastDisk = now
+            }
+            if now.timeIntervalSince(lastPorts) >= portInterval {
+                lastPorts = now; refreshPorts()
+            }
+        }
+
+        // SMC reads and the process scan are many small system calls; keep them off the main
+        // thread, and skip a tick if the previous one has not finished.
+        guard !sampleInFlight else { return }
+        sampleInFlight = true
+        let depth: SensorDepth = !visible ? .light : (wantRawSensors ? .everything : .summary)
         let mon = sensorMon, procs = procMon
         sensorQueue.async { [weak self] in
-            let s = mon.sample()
-            let p = procs.sample()   // ~500 proc_pid_rusage calls; also off the main thread
+            let s = mon.sample(depth)
+            let p = visible ? procs.sample() : nil
             Task { @MainActor in
-                self?.sensors = s
-                self?.topCPU = p.cpu
-                self?.topMemory = p.memory
+                guard let self else { return }
+                self.sampleInFlight = false
+                if depth == .light {
+                    var merged = self.sensors          // keep the last full reading for the other sensors
+                    merged.cpu = s.cpu; merged.cpuMax = s.cpuMax
+                    self.sensors = merged
+                } else {
+                    self.sensors = s
+                }
+                if let p { self.topCPU = p.cpu; self.topMemory = p.memory }
+                self.updateTitle()
             }
         }
     }
@@ -90,11 +152,13 @@ final class StatsStore: ObservableObject {
         print("mem \(Fmt.bytes(memory.used)) / \(Fmt.bytes(memory.total)) (\(Fmt.pct(memory.fraction)))")
         print("disk \(Fmt.disk(disk.used)) / \(Fmt.disk(disk.total))")
         print("net down \(Fmt.speed(down)) up \(Fmt.speed(up))")
-        print("smc available: \(sensorsAvailable), keys: \(s.all.count)")
+        print("smc available: \(sensorsAvailable)")
         print("temps cpu=\(Fmt.temp(s.cpu)) (max \(Fmt.temp(s.cpuMax))) gpu=\(Fmt.temp(s.gpu)) ssd=\(Fmt.temp(s.ssd)) batt=\(Fmt.temp(s.battery)) wifi=\(Fmt.temp(s.wifi))")
         print("ports: \(ports.filter { !$0.isNoise }.map { "\($0.command):\($0.port)" })")
         print("fans: \(s.fans.count)")
     }
+
+    private func updateTitle() { title.set(menuBarTitle) }
 
     var menuBarTitle: String {
         var parts = ["CPU \(Int((cpuSample.total * 100).rounded()))%", "RAM \(Fmt.pct(memory.fraction))"]
