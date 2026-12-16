@@ -7,6 +7,12 @@ SwiftUI, no dependencies, no network access.
 > Inspired by [Stats](https://github.com/exelban/Stats). MacStats is a separate, from-scratch project
 > that focuses on the things you check while developing.
 
+<p align="center">
+  <img src="docs/screenshots/overview.png" width="260" alt="Overview tab: gauges, CPU graph, memory breakdown">
+  <img src="docs/screenshots/dev.png" width="260" alt="Dev tab: listening ports with stop buttons">
+  <img src="docs/screenshots/sensors.png" width="260" alt="Sensors tab: temperatures and fans">
+</p>
+
 ## Features
 
 - **Menu bar:** live `CPU 23%  RAM 79%  47°` readout
@@ -22,7 +28,7 @@ SwiftUI, no dependencies, no network access.
 ## Install
 
 1. Download `MacStats.zip` from the [latest release](../../releases/latest) and move `MacStats.app` to `/Applications`.
-2. The app is **not notarized**. The first time, right-click it → **Open**, or run:
+2. The app is **not notarized**. The first time, right-click it, then choose **Open**, or run:
    ```sh
    xattr -dr com.apple.quarantine /Applications/MacStats.app
    ```
@@ -42,7 +48,8 @@ Debug flags:
 
 ```sh
 .build/debug/MacStats --dump               # print one sample to stdout
-.build/debug/MacStats --snapshot <dir>     # render each tab to PNG
+.build/debug/MacStats --snapshot <dir>     # render each tab to PNG (stand-in controls)
+.build/debug/MacStats --screenshots <dir>  # save each tab as PNG with the real controls
 ```
 
 ## How it works
@@ -65,6 +72,14 @@ Debug flags:
 - Fan reading is implemented but untested (developed on a fanless MacBook Air).
 - Not App Store compatible: sandboxed apps cannot read the SMC.
 - Clock frequency is not shown; it needs root or private APIs on Apple Silicon.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md): data flow, threading, where each number comes from, the SMC layer
+- [Trade-offs and decision records](docs/TRADEOFFS.md): why it is built this way, and what each choice cost
+- [Lessons](docs/LESSONS.md): what went wrong and what it taught me
+- [Roadmap](docs/ROADMAP.md): what is next, and what is deliberately not planned
+- [Security](SECURITY.md): what the app can and cannot do
 
 ## Support
 
