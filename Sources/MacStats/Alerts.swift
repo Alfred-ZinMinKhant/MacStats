@@ -4,6 +4,16 @@ import Foundation
 /// Posts a notification when memory pressure turns Critical or the Mac starts thermal
 /// throttling. Fires once per episode: it re-arms only after the state recovers.
 @MainActor
+/// Without a delegate macOS hides banners while the app counts as frontmost, which a menu bar
+/// app does whenever its popover is open. Always present them.
+@preconcurrency final class AlwaysPresent: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = AlwaysPresent()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .list, .sound])
+    }
+}
+
 final class AlertManager {
     private var pressureAlerted = false
     private var thermalAlerted = false
@@ -20,6 +30,7 @@ final class AlertManager {
             && !CommandLine.arguments.contains("--dump") && !CommandLine.arguments.contains("--screenshots")
             && !CommandLine.arguments.contains("--snapshot")
         if enabled {
+            UNUserNotificationCenter.current().delegate = AlwaysPresent.shared
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
         self.deliver = { id, title, body in
@@ -35,6 +46,7 @@ final class AlertManager {
     /// `MacStats --test-alert`: report the notification permission and post one test notification.
     static func sendTest() {
         let center = UNUserNotificationCenter.current()
+        center.delegate = AlwaysPresent.shared
         center.requestAuthorization(options: [.alert, .sound]) { granted, error in
             center.getNotificationSettings { settings in
                 print("authorization status:", settings.authorizationStatus.rawValue, "(0 notDetermined, 1 denied, 2 authorized, 3 provisional)")
