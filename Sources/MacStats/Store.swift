@@ -73,8 +73,11 @@ final class StatsStore: ObservableObject {
         }
     }
 
-    func kill(_ pid: Int32) {
-        Darwin.kill(pid, SIGTERM)   // polite; the process can clean up
+    func kill(_ port: ListeningPort) {
+        // Refuse if the pid was recycled since the list was built; refresh so the row updates.
+        if PortMonitor.stillRunning(port) {
+            Darwin.kill(port.pid, SIGTERM)   // polite; the process can clean up
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.refreshPorts() }
     }
 

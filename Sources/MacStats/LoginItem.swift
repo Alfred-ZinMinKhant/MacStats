@@ -1,7 +1,7 @@
 import ServiceManagement
 import Foundation
 
-/// Launch-at-login via SMAppService (shows up in System Settings → General → Login Items).
+/// Launch-at-login via SMAppService (shows up in System Settings, General, Login Items).
 enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 

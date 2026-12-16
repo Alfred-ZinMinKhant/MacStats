@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct ListeningPort: Identifiable, Hashable {
     var id: String { "\(pid):\(port)" }
@@ -10,6 +11,16 @@ struct ListeningPort: Identifiable, Hashable {
 }
 
 enum PortMonitor {
+    /// The port list can be up to 10 s old, and the OS reuses pids. Before signalling,
+    /// confirm the pid still belongs to the process we showed (lsof reports the full name,
+    /// proc_name may truncate it, so accept a prefix match either way).
+    static func stillRunning(_ port: ListeningPort) -> Bool {
+        var buf = [CChar](repeating: 0, count: 256)
+        guard proc_name(port.pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        let live = String(cString: buf)
+        return !live.isEmpty && (port.command.hasPrefix(live) || live.hasPrefix(port.command))
+    }
+
     private static let noisyCommands: Set<String> = [
         "rapportd", "AirPlay Receiver", "ControlCe", "ControlCenter", "logioptionsplus_agent",
         "identityservicesd", "sharingd", "WiFiAgent", "mDNSResponder",

@@ -340,7 +340,7 @@ struct StatsView: View {
                         Spacer()
                         Text("pid " + String(p.pid)).font(.system(size: 10)).foregroundStyle(.tertiary)
                         Button(pendingKill == p.pid ? "Kill?" : "Stop") {
-                            if pendingKill == p.pid { store.kill(p.pid); pendingKill = nil } else { pendingKill = p.pid }
+                            if pendingKill == p.pid { store.kill(p); pendingKill = nil } else { pendingKill = p.pid }
                         }
                         .buttonStyle(.bordered).controlSize(.mini)
                         .tint(pendingKill == p.pid ? .red : nil)
@@ -371,7 +371,7 @@ struct StatsView: View {
                 }
             }
             Card(title: "Fans") {
-                if store.sensors.fans.isEmpty { empty("No fans — this Mac is fanless") }
+                if store.sensors.fans.isEmpty { empty("No fans (this Mac is fanless)") }
                 ForEach(store.sensors.fans) { f in
                     let range = f.max - f.min
                     KV(key: "Fan \(f.id + 1)", value: "\(Int(f.rpm)) rpm")
