@@ -51,19 +51,29 @@ CPU, `Tg0f Tg0j` for GPU), and fall back to the broad prefix match only when non
 per chip: M1, M3, M4 and Intel Macs each need their own list, and I have only verified one Mac. The bug
 report template asks for the "All sensors" dump for exactly this reason.
 
-## 4. Fixed two second polling, no pause when hidden
+## 4. Polling on a timer, but only for what is visible
 
-**Context.** The menu bar title needs live CPU, memory and temperature even when the popover is closed.
+**Context.** The menu bar title needs live CPU, memory and temperature even when the popover is closed,
+and there is no event source for most of these metrics.
 
-**Options.** A fixed timer, adaptive intervals, or event-driven updates (there is no event source for
-most of these metrics).
+**What I did first.** One two second timer sampled everything, whether or not anyone was looking. I had
+not measured it. When I did, the idle app used about 3.3% of one core (samples from 2.3% to 3.9%, popover
+closed, on the M2 MacBook Air), too much for a monitor.
 
-**Decision.** One two second timer drives everything except ports.
+**What the profile showed.** My guess was the process scan. It was wrong. The profile pointed at three
+things: reading all 119 SMC sensors every tick when about 15 are ever displayed, the disk capacity query on
+the main thread every tick for a value that changes slowly, and the menu bar title being redrawn on every
+tick because the whole app re-rendered whenever the store published anything.
 
-**Consequences.** Simple, predictable, and the sparkline is evenly spaced. The cost is that the process
-scan and the full sensor read also run while the popover is closed, when only three numbers are visible.
-I have not profiled the overhead. During development the app showed up in its own top-CPU list at a few
-percent of one core, which is more than I want from a monitor. This is the first item on the roadmap.
+**Decision.** Sample at three depths depending on what is visible, throttle slow values (disk once a
+minute), skip a tick if the previous background sample has not finished, and move the menu bar title into
+its own observable that changes only when its text changes.
+
+**Consequences.** The idle app now uses about 1.5% of one core (0.9% to 1.8%), measured the same way. That
+is a drop of more than half, not a dramatic one, and the numbers are noisy because other apps were running.
+The cost is more state to reason about: the store has to know whether the popover is open, and if that
+detection were wrong the popover could show stale data. It fails safe in one direction only: before the
+popover has ever been opened the app treats it as closed.
 
 ## 5. Processes through libproc, grouped by name, measured by footprint
 
@@ -122,16 +132,19 @@ The install script now deletes the build copy after installing so there is only 
 app. Notarization needs a paid Apple Developer account, which I am deferring until there is evidence anyone
 uses it. Until then every user hits a one-time "unidentified developer" prompt, and some will bounce.
 
-## 9. Verification by comparison, not by tests (for now)
+## 9. Verification by comparison, then tests for the pure parts
 
 **Context.** Most of the correctness risk is in numbers matching reality, which unit tests cannot judge.
 
-**Decision.** `--dump` for headless output, `--snapshot` for rendered layout, side by side comparison with
-Activity Monitor and Stats, and a CI job that builds.
+**Decision.** Two layers. By hand: `--dump` for headless output, `--screenshots` for layout, and a side by
+side comparison with Activity Monitor and Stats. In code: the logic that does not need hardware was moved
+into static functions and covered by 26 unit tests that run in CI.
 
-**Consequences.** That caught the temperature bug and a clipped layout. It would not catch a regression in
-the `lsof` parser, the process name grouping or the memory formula. Those are pure functions and easy to
-test; they just are not tested yet.
+**Consequences.** The comparison caught the temperature bug and a clipped layout. The tests now pin the
+`lsof` parser, process grouping, the memory formula, the CPU maths, the sensor summary and the alert logic.
+I checked that the sensor test fails when the original bug is put back (it reports 61.4 where 43 is
+expected). Still uncovered by tests: anything that needs the real SMC, the window system, the login item
+service or notification delivery.
 
 ## 10. Two clicks and a pid check before stopping a process
 

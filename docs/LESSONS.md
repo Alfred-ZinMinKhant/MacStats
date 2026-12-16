@@ -50,11 +50,37 @@ snapshot mode that swaps those controls for plain stand-ins let me check layout 
 permissions, and it showed that two tabs were taller than their container. That check cost less than
 one round trip of "can you send a screenshot".
 
+## Measure before optimizing, and expect to be wrong
+
+When I finally measured the idle app it used about 3.3% of one core. I was sure the process scan was the
+cause. The profile said otherwise: the largest costs were reading far more SMC sensors than the UI shows and
+a disk query on the main thread. After fixing those, a second profile showed the next cost was macOS
+redrawing the menu bar title on every tick, because SwiftUI re-rendered the whole app on every store
+update. The title fix mattered more than the second thing I would have tried. Three profiles, three
+different answers, none of them the one I started with. The result was a bit more than a halving of idle
+CPU (about 3.3% down to about 1.5%), not a transformation, and I have written it that way.
+
+## A feature you never saw working is a guess
+
+The alerts for critical memory pressure and thermal throttling were in the app for days. When I finally
+added a way to test notification delivery, macOS reported the permission as denied for the app. The alerts
+could never have reached anyone. The state detection was fine and the unit tests pass, and none of that
+mattered, because the last step was blocked by a system setting. Now there is a `--test-alert` flag that
+prints the permission status, and the README says alerts depend on it.
+
+## Dev copies must not touch shared state
+
+My login item code re-registered the app whenever its path changed. Running a copy from the build folder
+for a test triggered that code and tried to change the registration for the real, installed app. The fix
+is to let only an installed copy (under an `Applications` folder) touch it. Any code that writes to
+something shared by the whole machine needs to ask "is this the copy that should own it" first.
+
 ## Say what you could not test
 
-Three things in this project are unverified, and the README says so: fan reading (the Mac I built on has no
-fan), the critical-pressure and throttling notifications (I did not want to push my own 8 GB machine
-into critical memory pressure on purpose), and every chip other than the M2. Writing that list down is
+Some things in this project are unverified, and the README says so: fan reading (the Mac I built on has no
+fan), the exact moment a critical-pressure or throttling alert fires (I did not want to push my own 8 GB
+machine into critical memory pressure on purpose), and every chip other than the M2. I also could not drive
+the popover from a script, so whether it opens and closes cleanly is something a person has to check. Writing that list down is
 more useful to a reader than a clean-looking feature table.
 
 ## Small tools are still systems

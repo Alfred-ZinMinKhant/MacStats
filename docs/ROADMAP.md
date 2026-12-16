@@ -2,20 +2,24 @@
 
 Ordered by what I think matters most, not by what is most fun. Nothing here is promised.
 
+## Done in 0.1.1
+
+- **Measured the app's own overhead** and cut it from about 3.3% to about 1.5% of one core at idle (see
+  `docs/TRADEOFFS.md`, decision 4): sampling by visibility, throttled disk and ports, fewer SMC reads, and a
+  menu bar title that redraws only on change.
+- **Skip a tick instead of queueing** when the previous background sample has not finished.
+- **Unit tests** for the `lsof` parser, process grouping, memory formula, CPU maths, sensor summary and
+  alert logic, run in CI.
+- **Stop button checks the process name** before signalling.
+
 ## Now: correctness and cost
 
-1. **Measure the app's own overhead.** I have not profiled it. It appeared in its own top-CPU list at a few
-   percent of one core during development, which is too much. Use Instruments and `powermetrics` to get a
-   real number before changing anything.
-2. **Stop doing popover-only work while the popover is closed.** The menu bar title needs CPU, memory and
-   one temperature. The process scan and the full sensor read can wait until the popover opens, or run at a
-   much slower interval.
-3. **Guard against overlapping samples.** The sensor queue is serial, but if a sample ever took longer than
-   the two second tick, blocks would queue up. Skip a tick instead.
-4. **Unit tests for the pure parts.** The `lsof` field parser, the process name grouping, the memory
-   formula, the SMC type decoder. They are small functions with clear inputs and outputs.
-5. **Compare process start time, not just name, before stopping a process.** The current name check is
-   good, not perfect.
+1. **Get below 1%.** What is left is mostly the menu bar title changing and the work of the tick itself.
+   Options: a slower tick while the popover is closed, or showing CPU in coarser steps.
+2. **Compare process start time, not just name, before stopping a process.** The name check is good, not
+   perfect.
+3. **Alert permission in the UI.** If macOS has notifications denied, say so in the popover instead of
+   failing silently.
 
 ## Next: more hardware, fewer shortcuts
 

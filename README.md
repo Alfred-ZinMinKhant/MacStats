@@ -8,9 +8,10 @@ SwiftUI, no dependencies, no network access.
 > that focuses on the things you check while developing.
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" width="260" alt="Overview tab: gauges, CPU graph, memory breakdown">
-  <img src="docs/screenshots/dev.png" width="260" alt="Dev tab: listening ports with stop buttons">
-  <img src="docs/screenshots/sensors.png" width="260" alt="Sensors tab: temperatures and fans">
+  <img src="docs/screenshots/overview.png" width="190" alt="Overview tab: gauges, CPU graph, memory breakdown">
+  <img src="docs/screenshots/processes.png" width="190" alt="Processes tab: top CPU and memory, grouped by app">
+  <img src="docs/screenshots/dev.png" width="190" alt="Dev tab: listening ports with stop buttons">
+  <img src="docs/screenshots/sensors.png" width="190" alt="Sensors tab: temperatures and fans">
 </p>
 
 ## Features
@@ -50,6 +51,8 @@ Debug flags:
 .build/debug/MacStats --dump               # print one sample to stdout
 .build/debug/MacStats --snapshot <dir>     # render each tab to PNG (stand-in controls)
 .build/debug/MacStats --screenshots <dir>  # save each tab as PNG with the real controls
+.build/debug/MacStats --test-alert         # print notification permission, post one test notification
+swift test                                 # run the unit tests
 ```
 
 ## How it works
@@ -70,6 +73,8 @@ Debug flags:
   checked against Stats. Other chips fall back to a broad `Tp*`/`Tg*` match and may read differently.
   **Reports and "All sensors" dumps from other Macs are very welcome.**
 - Fan reading is implemented but untested (developed on a fanless MacBook Air).
+- Alerts need notification permission: if macOS has MacStats set to "denied", they are silently dropped.
+  `--test-alert` prints the permission status.
 - Not App Store compatible: sandboxed apps cannot read the SMC.
 - Clock frequency is not shown; it needs root or private APIs on Apple Silicon.
 

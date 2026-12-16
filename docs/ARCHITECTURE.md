@@ -1,7 +1,7 @@
 # Architecture
 
-MacStats is a single-process macOS menu bar app. It samples the machine every two seconds, keeps the
-latest numbers in one observable store, and renders them with SwiftUI. There is no server, no network
+MacStats is a single-process macOS menu bar app. It ticks every two seconds, samples what is currently
+visible, keeps the latest numbers in one observable store, and renders them with SwiftUI. There is no server, no network
 access and no database. The interesting part is not the UI, it is where each number comes from and how
 the app stays correct on hardware it has only been tested on once.
 
@@ -68,23 +68,30 @@ sequenceDiagram
     participant V as SwiftUI views
 
     T->>S: tick()
-    S->>S: CPU, memory, disk, network, load, pressure, thermal
-    S->>Q: async: sensors + process scan
+    S->>S: CPU, memory, pressure, thermal (+ disk, network, load when open)
+    S->>Q: async: sensors (+ process scan if the popover is open)
     S-->>V: published values change, views redraw
-    Q->>Q: SMC reads (~120 keys), ~500 proc_pid_rusage calls
+    Q->>Q: SMC reads (8 keys closed, ~15 open), ~500 proc_pid_rusage calls (open only)
     Q-->>S: Task on main actor: sensors, topCPU, topMemory
     S-->>V: published values change, views redraw
 ```
 
 Rules the code follows:
 
-- Everything cheap runs on the main actor inside the 2 second tick: Mach host calls, a few `sysctl`
-  reads, the network counters, the disk query.
-- Everything that issues many small calls runs on a background serial queue: SMC reads, which are two
-  IOKit calls per key, and the process scan, which makes one `proc_pid_rusage` call per pid. Results are
-  handed back with a `Task { @MainActor in ... }`.
-- Listening ports have their own queue and their own 10 second timer, plus a refresh whenever the popover
-  opens. `lsof` is a subprocess, so it is kept off the 2 second path.
+- **Sample only what someone can see.** The store knows whether the popover is open (the view hands its
+  `NSWindow` to the store through a small `WindowReader`). While it is closed, a tick updates only what the
+  menu bar title and the alerts need: CPU load, memory, memory pressure, thermal state and the CPU
+  temperature (about 8 SMC keys). Load average, uptime, network, disk, the process scan, fans and the
+  other sensors are sampled only while the popover is open, and a fresh tick runs the moment it opens.
+- Cheap calls run on the main actor inside the 2 second tick: Mach host calls, a few `sysctl` reads.
+- Calls that issue many small system calls run on a background serial queue: SMC reads and the process
+  scan (one `proc_pid_rusage` per pid). Results come back with a `Task { @MainActor in ... }`. If the
+  previous background sample has not finished, the tick skips it instead of queueing another.
+- Slow-changing, expensive values are throttled: disk usage at most once a minute, listening ports at most
+  every 10 seconds (plus a refresh when the popover opens). `lsof` is a subprocess.
+- The menu bar title has its own tiny observable (`TitleModel`) that changes only when the text changes, and
+  the `App` holds the store in `@State`, not `@StateObject`. Otherwise every store update re-rendered the
+  status item, which turned out to be the largest remaining cost.
 - The CPU, network and process monitors compute deltas, so each is sampled once at startup to prime its
   previous-value state. The first real reading is then a proper interval, not a spike from boot.
 
@@ -116,8 +123,9 @@ A read is two calls through selector 2: one to ask for the key's type and size, 
 
 Key discovery happens once at launch. The `#KEY` entry gives the key count (1,809 on the M2 MacBook Air
 this was built on), the app walks the index, keeps keys that start with `T`, and keeps only those that
-decode to a value between 0 and 130 degrees. That left 119 keys on that machine. Each tick then reads only
-that list.
+decode to a value between 0 and 130 degrees. That left 119 keys on that machine. The app then works out
+which of those the UI can actually show, and reads at three depths: CPU keys only (popover closed), the
+summary keys of about 15 sensors (popover open), or all 119 (only while "All sensors" is expanded).
 
 ### Mapping keys to meaning
 
@@ -184,6 +192,7 @@ MacStats --snapshot <dir>     # render each tab to PNG with stand-in controls, t
 MacStats --screenshots <dir>  # show the real popover content in a window and save each tab as PNG
 MacStats --login-debug        # print launch-at-login status and try to register
 MacStats --login-off          # unregister the login item
+MacStats --test-alert         # print the notification permission status and post one test notification
 ```
 
 `--snapshot` swaps `ScrollView` and the segmented `Picker` for plain stand-ins, because `ImageRenderer`
@@ -191,7 +200,14 @@ cannot draw AppKit-backed controls, so it shows layout and data only. `--screens
 a window and reads the pixels with `cacheDisplay`, which draws the real controls and needs no
 screen-recording permission. The README images come from that mode.
 
-## What is not covered by tests
+## Tests
 
-There is no automated test suite yet. Verification so far is `--dump` against Activity Monitor and Stats,
-the rendered snapshots, and a CI job that builds the package. See `ROADMAP.md`.
+`swift test` runs 26 unit tests, and CI runs them on every push. They cover the parts that are pure
+functions: the `lsof` parser, process name grouping, the memory formula, the CPU tick maths (including
+32 bit counter wrap and efficiency/performance core split), the sensor summary (including the case that
+produced the wrong temperature), the once-per-episode alert logic, and number formatting. Each of those was
+pulled out of its monitor into a static function so it can be tested without touching the system.
+
+Not covered: anything that needs real hardware or the window system (SMC reads, popover visibility, login
+item registration, notification delivery). Those are checked by hand with `--dump`, `--screenshots`,
+`--test-alert` and by comparing against Activity Monitor and Stats.
