@@ -53,6 +53,7 @@ Debug flags:
 .build/debug/MacStats --screenshots <dir>  # save each tab as PNG with the real controls
 .build/debug/MacStats --test-alert         # print notification permission, post one test notification
 swift test                                 # run the unit tests
+swift scripts/make-icon.swift <dir>        # redraw the app icon (then: iconutil -c icns <dir>)
 ```
 
 ## How it works
