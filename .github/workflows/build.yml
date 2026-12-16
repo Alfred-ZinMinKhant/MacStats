@@ -1,0 +1,20 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (release)
+        run: swift build -c release
+      - name: Package app bundle
+        run: ./make-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacStats
+          path: build/MacStats.app

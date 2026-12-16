@@ -1,0 +1,76 @@
+# MacStats
+
+A lightweight, native macOS menu bar system monitor, built for people who code: CPU, memory,
+temperatures, fans, **top processes**, and **what is listening on your ports**, in one small popover.
+SwiftUI, no dependencies, no network access.
+
+> Inspired by [Stats](https://github.com/exelban/Stats). MacStats is a separate, from-scratch project
+> that focuses on the things you check while developing.
+
+## Features
+
+- **Menu bar:** live `CPU 23%  RAM 79%  47°` readout
+- **CPU:** overall and per-core load, user / system / idle, efficiency vs performance cores, load average
+- **Memory:** app / wired / compressed breakdown, memory pressure, swap
+- **Temperatures and fans:** CPU, GPU, SSD, battery, Wi-Fi (read from the SMC); fan RPM on Macs that have fans
+- **Thermal state:** see when macOS starts throttling
+- **Processes:** top CPU and top memory, with helper processes grouped (`Chrome ×30`)
+- **Dev tab:** listening TCP ports with the owning process; click to copy `localhost:port`, two-click stop
+- **Alerts:** notification when memory pressure turns critical or the Mac starts thermal throttling
+- **Launch at login** toggle
+
+## Install
+
+1. Download `MacStats.zip` from the [latest release](../../releases/latest) and move `MacStats.app` to `/Applications`.
+2. The app is **not notarized**. The first time, right-click it → **Open**, or run:
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/MacStats.app
+   ```
+
+Requires macOS 14 or later. Built and tested on Apple Silicon (M2).
+
+## Build from source
+
+```sh
+git clone https://github.com/Alfred-ZinMinKhant/MacStats.git
+cd MacStats
+./make-app.sh             # builds build/MacStats.app
+./make-app.sh --install   # also copies it to /Applications and launches it
+```
+
+Debug flags:
+
+```sh
+.build/debug/MacStats --dump               # print one sample to stdout
+.build/debug/MacStats --snapshot <dir>     # render each tab to PNG
+```
+
+## How it works
+
+| Metric | Source |
+|---|---|
+| CPU | `host_processor_info` |
+| Memory | `host_statistics64`, `vm.swapusage`, `kern.memorystatus_vm_pressure_level` |
+| Network | `getifaddrs` byte counters |
+| Processes | `proc_listallpids` + `proc_pid_rusage` (footprint matches Activity Monitor) |
+| Temperatures, fans | `AppleSMC` via IOKit (`Sources/CSMC`) |
+| Ports | `lsof -iTCP -sTCP:LISTEN` |
+| Launch at login | `SMAppService` |
+
+## Known limitations
+
+- **SMC is undocumented.** CPU/GPU sensor keys (`Sources/MacStats/Monitors.swift`) were chosen on an M2 and
+  checked against Stats. Other chips fall back to a broad `Tp*`/`Tg*` match and may read differently.
+  **Reports and "All sensors" dumps from other Macs are very welcome.**
+- Fan reading is implemented but untested (developed on a fanless MacBook Air).
+- Not App Store compatible: sandboxed apps cannot read the SMC.
+- Clock frequency is not shown; it needs root or private APIs on Apple Silicon.
+
+## Support
+
+If MacStats is useful to you, you can support its development through
+[GitHub Sponsors](https://github.com/sponsors/Alfred-ZinMinKhant).
+
+## License
+
+[MIT](LICENSE)
